@@ -9,7 +9,7 @@ use rayon::prelude::*;
 use serde::{Deserialize, Serialize};
 
 use crate::fnt::Fnt;
-use crate::glyph::{GlyphInfo, ProcessedGlyph, RenderedGlyph, encode_glyph_texture};
+use crate::glyph::{GlyphHeader, GlyphInfo, ProcessedGlyph, RenderedGlyph, encode_glyph_texture};
 use crate::metadata::{CodeType, FntVersion, GlyphMetadata};
 use crate::utils::{decode_sjis_u32, downsample_lanczos};
 
@@ -71,7 +71,92 @@ struct ResolvedConfig {
     quality: u8,
     texture_padding: u8,
     letter_spacing: i8,
+    fnt_v0_baseline: i16,
     replace: BTreeMap<char, char>,
+}
+
+const FNT_V0_PROBE_KANJI: &[char] = &[
+    '中', '国', '日', '月', '水', '火', '木', '金', '土', '誰', '謝', '気', '第', '天', '年', '時',
+];
+
+fn median_copy<T: Ord + Copy>(values: &mut [T]) -> Option<T> {
+    if values.is_empty() {
+        return None;
+    }
+    values.sort_unstable();
+    Some(values[values.len() / 2])
+}
+
+fn infer_fnt_v0_metrics(fnt: &Fnt) -> (i16, f32, bool) {
+    let low_bits = FntVersion::FntV0.get_low_bits();
+    let ref_bytes = FntVersion::FntV0.get_ref_bytes();
+    let mut baselines: Vec<i16> = Vec::new();
+    let mut ascii_heights: Vec<u16> = Vec::new();
+    let mut kanji_heights: Vec<u16> = Vec::new();
+
+    for lazy_glyph in fnt.lazy_glyphs.values() {
+        let code = lazy_glyph.info.char_code;
+        let is_ascii_probe = matches!(code, 0x30..=0x39 | 0x41..=0x5A);
+        let is_kanji_probe = code > 0xFF
+            && decode_sjis_u32(code).is_some_and(|ch| FNT_V0_PROBE_KANJI.contains(&ch));
+        if !is_ascii_probe && !is_kanji_probe {
+            continue;
+        }
+        let decompressed = lazy_glyph.glyph_data.decompress(low_bits, ref_bytes);
+        let h = decompressed.len() / GlyphHeader::FNT_V0_STRIDE;
+        if h == 0 {
+            continue;
+        }
+        if is_ascii_probe {
+            baselines.push(lazy_glyph.info.bearing_y as i16 + h as i16);
+            ascii_heights.push(h as u16);
+        }
+        if is_kanji_probe {
+            kanji_heights.push(h as u16);
+        }
+    }
+
+    let baseline = median_copy(&mut baselines)
+        .expect("Could not infer FNT V0 baseline: no ASCII probe glyphs found");
+
+    if let Some(h) = median_copy(&mut kanji_heights) {
+        (baseline, h as f32, true)
+    } else {
+        let h = median_copy(&mut ascii_heights)
+            .expect("Could not infer FNT V0 target height: no probe glyphs found");
+        (baseline, h as f32, false)
+    }
+}
+
+fn infer_fnt_v0_font_size<F: Font>(font: &F, target_height: f32, use_kanji: bool) -> f32 {
+    const PROBE_SCALE: f32 = 100.0;
+    let scaled = font.as_scaled(PxScale::from(PROBE_SCALE));
+    let mut probe_heights: Vec<f32> = Vec::new();
+
+    let candidates: Vec<char> = if use_kanji {
+        FNT_V0_PROBE_KANJI.to_vec()
+    } else {
+        ('0'..='9').chain('A'..='Z').collect()
+    };
+
+    for c in candidates {
+        let glyph = scaled.scaled_glyph(c);
+        if let Some(outlined) = font.outline_glyph(glyph) {
+            let bounds = outlined.px_bounds();
+            let h = bounds.height();
+            if h > 0.0 {
+                probe_heights.push(h);
+            }
+        }
+    }
+
+    assert!(
+        !probe_heights.is_empty(),
+        "Could not infer FNT V0 font size: source font lacks probe glyphs"
+    );
+    probe_heights.sort_by(|a, b| a.total_cmp(b));
+    let src_h = probe_heights[probe_heights.len() / 2];
+    (target_height * PROBE_SCALE / src_h).clamp(8.0, 64.0)
 }
 
 pub fn rebuild_fnt(
@@ -80,8 +165,34 @@ pub fn rebuild_fnt(
     source_font: &Path,
     config: &RebuildConfig,
 ) -> std::io::Result<()> {
+    let font_data = std::fs::read(source_font)?;
+    let font = FontRef::try_from_slice(&font_data).map_err(|e| {
+        std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("Failed to parse TTF/OTF font: {:?}", e),
+        )
+    })?;
+
+    let (fnt_v0_baseline, fnt_v0_target_h, fnt_v0_use_kanji) =
+        if fnt.metadata.version == FntVersion::FntV0 {
+            let (b, h, use_kanji) = infer_fnt_v0_metrics(&fnt);
+            println!(
+                "Inferred FNT V0 metrics from original glyphs: baseline={}, target_height={} ({})",
+                b,
+                h,
+                if use_kanji { "kanji" } else { "ascii" }
+            );
+            (b, h, use_kanji)
+        } else {
+            (0, 0.0, false)
+        };
+
     let font_size = if let Some(size) = config.size {
         size
+    } else if fnt.metadata.version == FntVersion::FntV0 {
+        let inferred = infer_fnt_v0_font_size(&font, fnt_v0_target_h, fnt_v0_use_kanji);
+        println!("Auto-inferred FNT V0 font size: {:.2}", inferred);
+        inferred
     } else {
         let original_height =
             (fnt.metadata.ascent as i16 + fnt.metadata.descent as i16).unsigned_abs() as f32;
@@ -94,6 +205,9 @@ pub fn rebuild_fnt(
 
     let texture_padding = if let Some(padding) = config.texture_padding {
         padding
+    } else if fnt.metadata.version == FntVersion::FntV0 {
+        println!("Defaulting FNT V0 texture padding to 0");
+        0
     } else {
         let padding = (1 << fnt.metadata.mipmap_level.saturating_sub(1)).max(2);
         println!(
@@ -106,18 +220,11 @@ pub fn rebuild_fnt(
     let resolved_config = ResolvedConfig {
         size: font_size,
         quality: config.quality,
-        texture_padding: texture_padding,
+        texture_padding,
         letter_spacing: config.letter_spacing,
+        fnt_v0_baseline,
         replace: config.replace.clone(),
     };
-
-    let font_data = std::fs::read(source_font)?;
-    let font = FontRef::try_from_slice(&font_data).map_err(|e| {
-        std::io::Error::new(
-            std::io::ErrorKind::InvalidData,
-            format!("Failed to parse TTF/OTF font: {:?}", e),
-        )
-    })?;
 
     let mut processed_glyphs = process_glyphs_from_source_font(&fnt, &font, &resolved_config)?;
 
@@ -314,6 +421,45 @@ fn process_single_glyph_from_source_font<F: Font>(
     }
 
     let tp = config.texture_padding as usize;
+
+    if fnt_version == FntVersion::FntV0 {
+        let fnt_v0_w = GlyphHeader::FNT_V0_WIDTH as usize;
+        let final_h = (actual_height as usize).min(fnt_v0_w);
+        let mut buffer = vec![0u8; fnt_v0_w * final_h];
+        let bx = (bearing_x as i32).max(0) as usize;
+        let dst_x0 = if bx + actual_width as usize <= fnt_v0_w {
+            bx
+        } else {
+            fnt_v0_w.saturating_sub(actual_width as usize)
+        };
+
+        for y in 0..final_h {
+            for x in 0..actual_width as usize {
+                let dx = dst_x0 + x;
+                if dx >= fnt_v0_w {
+                    break;
+                }
+                let src_idx = y * actual_width as usize + x;
+                if src_idx < raw_pixels.len() {
+                    buffer[y * fnt_v0_w + dx] = raw_pixels[src_idx];
+                }
+            }
+        }
+
+        let mut new_metadata = glyph_metadata.clone();
+        new_metadata.bearing_x = 0;
+        new_metadata.bearing_y = (config.fnt_v0_baseline - bearing_y as i16).clamp(0, 63) as i8;
+        new_metadata.advance = (advance as i16 + config.letter_spacing as i16).clamp(0, 31) as u8;
+
+        return create_processed_glyph(
+            &new_metadata,
+            fnt_v0_w as u8,
+            final_h as u8,
+            &buffer,
+            mipmap_level,
+            fnt_version,
+        );
+    }
 
     let align_shift = mipmap_level.max(2); // make sure at least 4 bytes aligned
     let align_mask = (1 << align_shift) - 1;

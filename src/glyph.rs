@@ -20,8 +20,12 @@ pub struct GlyphHeader {
 }
 
 impl GlyphHeader {
+    pub const SIZE_FNT_V0: usize = 4;
     pub const SIZE_V0: usize = 8;
     pub const SIZE_V1: usize = 10;
+    pub const FNT_V0_WIDTH: u8 = 26;
+    pub const FNT_V0_STRIDE: usize = 13;
+    pub const FNT_V0_HEADER_CONST: u32 = 0xCCC;
 
     pub fn from_data(
         data: &[u8],
@@ -29,7 +33,27 @@ impl GlyphHeader {
         version: FntVersion,
     ) -> Result<Self, &'static str> {
         match version {
-            FntVersion::V1 => {
+            FntVersion::FntV0 => {
+                if data.len() < offset + Self::SIZE_FNT_V0 {
+                    return Err("Data too short for FNT V0 glyph header");
+                }
+                let raw = u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap());
+                let advance = (raw & 0x1F) as u8;
+                let compressed_size = ((raw >> 5) & 0x1FF) as u16;
+                let y_offset = ((raw >> 14) & 0x3F) as i8;
+                Ok(GlyphHeader {
+                    bearing_x: 0,
+                    bearing_y: y_offset,
+                    actual_width: Self::FNT_V0_WIDTH,
+                    actual_height: 0, // computed from decompressed length / 13
+                    advance,
+                    unused: 0,
+                    texture_width: Self::FNT_V0_WIDTH,
+                    texture_height: 0,
+                    compressed_size,
+                })
+            }
+            FntVersion::Fnt4V1 => {
                 if data.len() < offset + Self::SIZE_V1 {
                     return Err("Data too short for glyph header v1");
                 }
@@ -47,7 +71,7 @@ impl GlyphHeader {
                     ),
                 })
             }
-            FntVersion::V0 => {
+            FntVersion::Fnt4V0 => {
                 if data.len() < offset + Self::SIZE_V0 {
                     return Err("Data too short for glyph header v0");
                 }
@@ -70,9 +94,33 @@ impl GlyphHeader {
 
     pub fn size(&self, version: FntVersion) -> usize {
         match version {
-            FntVersion::V0 => Self::SIZE_V0,
-            FntVersion::V1 => Self::SIZE_V1,
+            FntVersion::FntV0 => Self::SIZE_FNT_V0,
+            FntVersion::Fnt4V0 => Self::SIZE_V0,
+            FntVersion::Fnt4V1 => Self::SIZE_V1,
         }
+    }
+
+    pub fn to_bytes_fnt_v0(&self) -> Vec<u8> {
+        assert!(
+            self.advance <= 0x1F,
+            "FNT V0 advance {} exceeds 5-bit max (31)",
+            self.advance
+        );
+        assert!(
+            self.compressed_size <= 0x1FF,
+            "FNT V0 compressed glyph size {} exceeds 9-bit max (511)",
+            self.compressed_size
+        );
+        assert!(
+            (0..=0x3F).contains(&self.bearing_y),
+            "FNT V0 y_offset {} out of 6-bit range (0..=63)",
+            self.bearing_y
+        );
+        let raw = self.advance as u32
+            | ((self.compressed_size as u32) << 5)
+            | ((self.bearing_y as u32) << 14)
+            | (Self::FNT_V0_HEADER_CONST << 20);
+        raw.to_le_bytes().to_vec()
     }
 
     pub fn to_bytes_v1(&self) -> Vec<u8> {
@@ -122,12 +170,12 @@ impl GlyphInfo {
             advance: header.advance,
             actual_width: header.actual_width,
             actual_height: header.actual_height,
-            texture_width: if version == FntVersion::V1 {
+            texture_width: if version == FntVersion::Fnt4V1 {
                 header.texture_width
             } else {
                 header.actual_width
             },
-            texture_height: if version == FntVersion::V1 {
+            texture_height: if version == FntVersion::Fnt4V1 {
                 header.texture_height
             } else {
                 header.actual_height
@@ -220,7 +268,44 @@ pub fn encode_glyph_texture(
     }
 
     match fnt_version {
-        FntVersion::V1 => {
+        FntVersion::FntV0 => {
+            let w = GlyphHeader::FNT_V0_WIDTH as usize;
+            let src_w = actual_width as usize;
+            let h = actual_height as usize;
+            let stride = GlyphHeader::FNT_V0_STRIDE;
+            let mut packed_data = vec![0u8; stride * h];
+
+            for y in 0..h {
+                for x in 0..src_w.min(w) {
+                    let src_idx = y * src_w + x;
+                    if src_idx >= raw_pixels.len() {
+                        continue;
+                    }
+                    // PS2 FNT V0 uses 6 intensity levels (0..=5), low nibble first.
+                    let level = ((raw_pixels[src_idx] as u32 * 5 + 127) / 255).min(5) as u8;
+                    let byte_idx = y * stride + (x / 2);
+                    if x % 2 == 0 {
+                        packed_data[byte_idx] |= level;
+                    } else {
+                        packed_data[byte_idx] |= level << 4;
+                    }
+                }
+            }
+
+            let data = lz77::compress(
+                &packed_data,
+                fnt_version.get_low_bits(),
+                fnt_version.get_ref_bytes(),
+            );
+            let compressed_size = data.len() as u16;
+            EncodedTexture {
+                texture_width: GlyphHeader::FNT_V0_WIDTH,
+                texture_height: actual_height,
+                data,
+                compressed_size,
+            }
+        }
+        FntVersion::Fnt4V1 => {
             let texture_width = ceil_power_of_2(actual_width as u32) as u8;
             let texture_height = ceil_power_of_2(actual_height as u32) as u8;
 
@@ -286,7 +371,7 @@ pub fn encode_glyph_texture(
                 compressed_size,
             }
         }
-        FntVersion::V0 => {
+        FntVersion::Fnt4V0 => {
             let w = actual_width as usize;
             let h = actual_height as usize;
 
@@ -347,7 +432,8 @@ impl LazyGlyph {
         let compressed_size = glyph_header.compressed_size;
 
         let (texture_size, uncompressed_size) = match version {
-            FntVersion::V1 => {
+            FntVersion::FntV0 => ((GlyphHeader::FNT_V0_WIDTH, 0), 0),
+            FntVersion::Fnt4V1 => {
                 let w = glyph_header.texture_width as usize;
                 let h = glyph_header.texture_height as usize;
                 let initial_mip_size = w * h;
@@ -360,7 +446,7 @@ impl LazyGlyph {
                     total,
                 )
             }
-            FntVersion::V0 => {
+            FntVersion::Fnt4V0 => {
                 let w = glyph_header.actual_width as usize;
                 let h = glyph_header.actual_height as usize;
                 let stride = (w + 1) / 2; // ceil(width/2) for 4bpp
@@ -409,7 +495,40 @@ impl Glyph {
         let th = th as usize;
 
         match version {
-            FntVersion::V1 => {
+            FntVersion::FntV0 => {
+                let tw = GlyphHeader::FNT_V0_WIDTH as usize;
+                let stride = GlyphHeader::FNT_V0_STRIDE;
+                let th = decompressed.len() / stride;
+                let mut pixels = Vec::with_capacity(tw * th);
+
+                for y in 0..th {
+                    let row_start = y * stride;
+                    for x in 0..tw {
+                        let byte_idx = row_start + x / 2;
+                        let byte_4bpp = decompressed[byte_idx];
+                        let nibble = if x % 2 == 0 {
+                            byte_4bpp & 0xF
+                        } else {
+                            byte_4bpp >> 4
+                        };
+                        pixels.push(nibble.min(5) * 51);
+                    }
+                }
+
+                let mut info = lazy_glyph.info.clone();
+                info.actual_width = tw as u8;
+                info.actual_height = th as u8;
+                info.texture_width = tw as u8;
+                info.texture_height = th as u8;
+
+                Glyph {
+                    info,
+                    mipmap: vec![(0, pixels)].into_iter().collect(),
+                    width: tw as u32,
+                    height: th as u32,
+                }
+            }
+            FntVersion::Fnt4V1 => {
                 let mut pos = 0;
                 let mut mipmap: BTreeMap<u8, Vec<u8>> = BTreeMap::new();
 
@@ -438,7 +557,7 @@ impl Glyph {
                     height: th as u32,
                 }
             }
-            FntVersion::V0 => {
+            FntVersion::Fnt4V0 => {
                 // 4bpp to 8bpp conversion
                 let stride = (tw + 1) / 2;
                 let mut pixels = Vec::with_capacity(tw * th);

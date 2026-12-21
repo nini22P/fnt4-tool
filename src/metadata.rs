@@ -61,32 +61,25 @@ impl FntMetadata {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum FntVersion {
-    V0 = 0,
-    V1 = 1,
-}
-
-impl FntVersion {
-    pub fn from_u32(v: u32) -> Option<Self> {
-        match v {
-            0 => Some(FntVersion::V0),
-            1 => Some(FntVersion::V1),
-            _ => None,
-        }
-    }
+    FntV0,
+    #[serde(alias = "v0")]
+    Fnt4V0,
+    #[serde(alias = "v1")]
+    Fnt4V1,
 }
 
 impl FntVersion {
     pub fn get_low_bits(self) -> usize {
         match self {
-            FntVersion::V0 => 3,
-            FntVersion::V1 => 10,
+            FntVersion::FntV0 | FntVersion::Fnt4V0 => 3,
+            FntVersion::Fnt4V1 => 10,
         }
     }
 
     pub fn get_ref_bytes(self) -> usize {
         match self {
-            FntVersion::V0 => 1,
-            FntVersion::V1 => 2,
+            FntVersion::FntV0 | FntVersion::Fnt4V0 => 1,
+            FntVersion::Fnt4V1 => 2,
         }
     }
 }

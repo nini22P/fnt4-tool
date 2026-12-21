@@ -1,12 +1,27 @@
+/// Number of entries in `generate_sjis_map_v0()`.
+pub const SJIS_MAP_V0_LEN: usize =
+    (0x7F - 0x20 + 1) + ((0x9F - 0x81 + 1) + (0xEE - 0xE0 + 1)) * (0xFC - 0x40);
+
 pub fn generate_sjis_map() -> Vec<u32> {
+    generate_sjis_map_inner(true)
+}
+
+/// FNT V0 omits half-width katakana (0xA0..=0xDF) between ASCII and 0x8140.
+pub fn generate_sjis_map_v0() -> Vec<u32> {
+    generate_sjis_map_inner(false)
+}
+
+fn generate_sjis_map_inner(include_halfwidth_katakana: bool) -> Vec<u32> {
     let mut map = Vec::with_capacity(8000);
 
     for i in 0x20..=0x7F {
         map.push(i);
     }
 
-    for i in 0xA0..=0xDF {
-        map.push(i);
+    if include_halfwidth_katakana {
+        for i in 0xA0..=0xDF {
+            map.push(i);
+        }
     }
 
     for high in 0x81..=0x9F {

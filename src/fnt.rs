@@ -4,7 +4,7 @@ use crate::{
     crc32,
     glyph::{GlyphData, GlyphHeader, GlyphInfo, LazyGlyph, ProcessedGlyph},
     metadata::{CodeType, FntMetadata, FntVersion, GlyphMetadata, detect_mipmap_level},
-    utils::generate_sjis_map,
+    utils::{SJIS_MAP_V0_LEN, generate_sjis_map, generate_sjis_map_v0},
 };
 
 #[derive(Debug)]
@@ -34,6 +34,16 @@ impl FntHeader {
         }
 
         let magic: [u8; 4] = data[0..4].try_into().unwrap();
+        if &magic == b"FNT " {
+            let file_size = u32::from_le_bytes(data[4..8].try_into().unwrap());
+            return Ok(FntHeader {
+                magic,
+                version: FntVersion::FntV0,
+                file_size,
+                ascent: 0,
+                descent: 0,
+            });
+        }
         if &magic != b"FNT4" {
             return Err("Invalid magic number");
         }
@@ -41,7 +51,7 @@ impl FntHeader {
         // Check version based on data layout
         if data[0x4..0x8] == [0x01, 0x00, 0x00, 0x00] {
             // Version 1
-            let version = FntVersion::V1;
+            let version = FntVersion::Fnt4V1;
             let file_size = u32::from_le_bytes(data[8..12].try_into().unwrap());
             let ascent = u16::from_le_bytes(data[12..14].try_into().unwrap());
             let descent = u16::from_le_bytes(data[14..16].try_into().unwrap());
@@ -55,7 +65,7 @@ impl FntHeader {
             })
         } else if data[0xC..0x10] == [0x00, 0x00, 0x00, 0x00] {
             // Version 0
-            let version = FntVersion::V0;
+            let version = FntVersion::Fnt4V0;
             let file_size = u32::from_le_bytes(data[4..8].try_into().unwrap());
             let ascent = u16::from_le_bytes(data[8..10].try_into().unwrap());
             let descent = u16::from_le_bytes(data[10..12].try_into().unwrap());
@@ -77,13 +87,17 @@ impl FntHeader {
         result.extend_from_slice(&self.magic);
 
         match self.version {
-            FntVersion::V1 => {
+            FntVersion::FntV0 => {
+                result.extend_from_slice(&self.file_size.to_le_bytes());
+                result.extend_from_slice(&0u64.to_le_bytes());
+            }
+            FntVersion::Fnt4V1 => {
                 result.extend_from_slice(&1u32.to_le_bytes());
                 result.extend_from_slice(&self.file_size.to_le_bytes());
                 result.extend_from_slice(&self.ascent.to_le_bytes());
                 result.extend_from_slice(&self.descent.to_le_bytes());
             }
-            FntVersion::V0 => {
+            FntVersion::Fnt4V0 => {
                 result.extend_from_slice(&self.file_size.to_le_bytes());
                 result.extend_from_slice(&self.ascent.to_le_bytes());
                 result.extend_from_slice(&self.descent.to_le_bytes());
@@ -95,8 +109,8 @@ impl FntHeader {
 
     pub fn size(&self) -> usize {
         match self.version {
-            FntVersion::V0 => Self::SIZE_V0,
-            FntVersion::V1 => Self::SIZE_V1,
+            FntVersion::FntV0 | FntVersion::Fnt4V0 => Self::SIZE_V0,
+            FntVersion::Fnt4V1 => Self::SIZE_V1,
         }
     }
 }
@@ -129,8 +143,9 @@ impl Fnt {
         let character_table_crc = crc32::crc32(&character_table_bytes, 0);
 
         let sjis_map = match header.version {
-            FntVersion::V0 => Some(generate_sjis_map()),
-            FntVersion::V1 => None,
+            FntVersion::FntV0 => Some(generate_sjis_map_v0()),
+            FntVersion::Fnt4V0 => Some(generate_sjis_map()),
+            FntVersion::Fnt4V1 => None,
         };
 
         // Read glyph data
@@ -166,15 +181,15 @@ impl Fnt {
 
         let mut glyphs = BTreeMap::new();
 
-        let code_type = if header.version == FntVersion::V0 {
+        let code_type = if matches!(header.version, FntVersion::FntV0 | FntVersion::Fnt4V0) {
             CodeType::Sjis
         } else {
             CodeType::Unicode
         };
 
         let mipmap_level = match header.version {
-            FntVersion::V0 => 1,
-            FntVersion::V1 => detect_mipmap_level(&lazy_glyphs),
+            FntVersion::FntV0 | FntVersion::Fnt4V0 => 1,
+            FntVersion::Fnt4V1 => detect_mipmap_level(&lazy_glyphs),
         };
 
         for (glyph_id, lazy_glyph) in lazy_glyphs.clone() {
@@ -269,7 +284,24 @@ impl Fnt {
 impl Fnt {
     fn write<W: std::io::Write>(&self, writer: &mut W) -> std::io::Result<()> {
         let header_size = 16usize;
-        let character_table_size = 65536 * 4;
+        let is_fnt_v0 = self.metadata.version == FntVersion::FntV0;
+        let table_len = if is_fnt_v0 {
+            let max_char = self
+                .metadata
+                .characters
+                .keys()
+                .max()
+                .copied()
+                .map(|k| k as usize + 1)
+                .unwrap_or(0);
+            self.glyph_offsets
+                .len()
+                .max(max_char)
+                .max(SJIS_MAP_V0_LEN)
+        } else {
+            65536
+        };
+        let character_table_size = table_len * 4;
 
         let mut lazy_glyphs = self.lazy_glyphs.clone();
 
@@ -280,18 +312,24 @@ impl Fnt {
             glyph_id_to_offset.insert(*glyph_id, current_offset as u32);
 
             let header_len = match self.metadata.version {
-                FntVersion::V0 => GlyphHeader::SIZE_V0,
-                FntVersion::V1 => GlyphHeader::SIZE_V1,
+                FntVersion::FntV0 => GlyphHeader::SIZE_FNT_V0,
+                FntVersion::Fnt4V0 => GlyphHeader::SIZE_V0,
+                FntVersion::Fnt4V1 => GlyphHeader::SIZE_V1,
             };
             let data_len = lazy_glyph.glyph_data.data.len();
+            let pad = if is_fnt_v0 {
+                (4 - (data_len % 4)) % 4
+            } else {
+                0
+            };
 
-            current_offset += header_len + data_len;
+            current_offset += header_len + data_len + pad;
         }
 
         let total_file_size = current_offset as u32;
 
         let header = FntHeader {
-            magic: *b"FNT4",
+            magic: if is_fnt_v0 { *b"FNT " } else { *b"FNT4" },
             version: self.metadata.version,
             file_size: total_file_size,
             ascent: self.metadata.ascent,
@@ -308,10 +346,10 @@ impl Fnt {
             .get(&default_glyph_id)
             .unwrap_or(&first_valid_offset);
 
-        let mut final_table = vec![default_offset; 65536];
+        let mut final_table = vec![default_offset; table_len];
 
         for (char_code, glyph_id) in &self.metadata.characters {
-            if *char_code < 65536 {
+            if (*char_code as usize) < table_len {
                 if let Some(offset) = glyph_id_to_offset.get(glyph_id) {
                     final_table[*char_code as usize] = *offset;
                 }
@@ -342,11 +380,18 @@ impl Fnt {
             };
 
             match self.metadata.version {
-                FntVersion::V1 => writer.write_all(&glyph_header.to_bytes_v1())?,
-                FntVersion::V0 => writer.write_all(&glyph_header.to_bytes_v0())?,
+                FntVersion::FntV0 => writer.write_all(&glyph_header.to_bytes_fnt_v0())?,
+                FntVersion::Fnt4V1 => writer.write_all(&glyph_header.to_bytes_v1())?,
+                FntVersion::Fnt4V0 => writer.write_all(&glyph_header.to_bytes_v0())?,
             }
 
             writer.write_all(&lazy_glyph.glyph_data.data)?;
+            if is_fnt_v0 {
+                let pad = (4 - (lazy_glyph.glyph_data.data.len() % 4)) % 4;
+                if pad > 0 {
+                    writer.write_all(&vec![0u8; pad])?;
+                }
+            }
         }
 
         Ok(())

@@ -20,7 +20,6 @@ fnt4-tool repack input_dir output.fnt
 
 ```bash
 fnt4-tool rebuild input.fnt output.fnt source_font.ttf -q 4
-
 ```
 
 #### Rebuild options
@@ -41,14 +40,15 @@ If you are using [shin-translation-tools](https://github.com/DCNick3/shin-transl
 
 This tool has been tested and confirmed to work with the following titles and FNT4 versions.
 
-| Title ID | Platform | Game Title | FNT4 Version |
-| :--- | :--- | :--- | :--- |
-| PCSG00462 | PSV | **いろとりどりのセカイ WORLD’S END -RE:BIRTH-** | V0 |
-| PCSG00761 | PSV | **この青空に約束を―** | V0 |
-| PCSG00901 | PSV | **アストラエアの白き永遠 -White Eternity-** | V1 |
-| PCSG01284 | PSV | **メイキング＊ラバーズ** | V0 |
-| 0100D8500EE14000 | NS | **D.C.4 ～ダ・カーポ4～** | V1 |
-| 0100F6A00A684000 | NS | **ひぐらしのなく頃に奉** | V1 |
+| Title ID         | Platform | Game Title                                             | FNT Version |
+| :--------------- | :------- | :----------------------------------------------------- | :---------- |
+| SLPM-66913       | PS2      | **ひぐらしのなく頃に祭 カケラ遊び**              | FNT V0      |
+| PCSG00462        | PSV      | **いろとりどりのセカイ WORLD’S END -RE:BIRTH-** | FNT4 V0    |
+| PCSG00761        | PSV      | **この青空に約束を―**                           | FNT4 V0     |
+| PCSG00901        | PSV      | **アストラエアの白き永遠 -White Eternity-**      | FNT4 V1     |
+| PCSG01284        | PSV      | **メイキング＊ラバーズ**                         | FNT4 V0     |
+| 0100D8500EE14000 | NS       | **D.C.4 ～ダ・カーポ4～**                        | FNT4 V1     |
+| 0100F6A00A684000 | NS       | **ひぐらしのなく頃に奉**                         | FNT4 V1     |
 
 ## Build
 
