@@ -34,16 +34,17 @@ fnt4-tool rebuild input.fnt output.fnt source_font.ttf -q 4
 
 If the character you're using isn't in the fnt, you can specify a `[replace]` section in the [config.toml](examples/config.toml) to `replace` characters in the FNT4 font to different characters in the source TTF/OTF font for glyph replacement.
 
-If you are using [shin-translation-tools](https://github.com/DCNick3/shin-translation-tools), you can use the [create-mapping.py](examples/create-mapping.py) script to automatically generate a mapping toml file and a new mapped CSV file from the CSV file.
+If you are using [shin-translation-tools](https://github.com/DCNick3/shin-translation-tools), you can use the [shin-tools/mapping_tool.py](https://github.com/nini22P/shin-tools/blob/main/mapping_tool.py) script to automatically generate a mapping toml file and a new mapped CSV file from the CSV file.
 
 ## Compatibility
 
-This tool has been tested and confirmed to work with the following titles and FNT4 versions.
+This tool has been tested and confirmed to work with the following titles and FNT versions.
 
 | Title ID         | Platform | Game Title                                             | FNT Version |
 | :--------------- | :------- | :----------------------------------------------------- | :---------- |
 | SLPM-66913       | PS2      | **ひぐらしのなく頃に祭 カケラ遊び**              | FNT V0      |
 | PCSG00462        | PSV      | **いろとりどりのセカイ WORLD’S END -RE:BIRTH-** | FNT4 V0    |
+| PCSG00517        | PSV      | **ひぐらしのなく頃に粋**                         | FNT4 V0    |
 | PCSG00761        | PSV      | **この青空に約束を―**                           | FNT4 V0     |
 | PCSG00901        | PSV      | **アストラエアの白き永遠 -White Eternity-**      | FNT4 V1     |
 | PCSG01284        | PSV      | **メイキング＊ラバーズ**                         | FNT4 V0     |
