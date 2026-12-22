@@ -423,8 +423,17 @@ fn process_single_glyph_from_source_font<F: Font>(
     let tp = config.texture_padding as usize;
 
     if fnt_version == FntVersion::FntV0 {
+        // PS2 SLPM_669.13 unpacks FNT V0 glyphs into a fixed 26x30 (390-byte) buffer
+        // and calls memset(dst + s1, 0, 390 - s1); exceeding 30 rows underflows memset.
+        const FNT_V0_MAX_HEIGHT: usize = 30;
         let fnt_v0_w = GlyphHeader::FNT_V0_WIDTH as usize;
-        let final_h = (actual_height as usize).min(fnt_v0_w);
+        let final_h = (actual_height as usize).min(FNT_V0_MAX_HEIGHT);
+        let mut y_offset =
+            (config.fnt_v0_baseline - bearing_y as i16).clamp(0, (FNT_V0_MAX_HEIGHT - 1) as i16)
+                as usize;
+        if y_offset + final_h > FNT_V0_MAX_HEIGHT {
+            y_offset = FNT_V0_MAX_HEIGHT - final_h;
+        }
         let mut buffer = vec![0u8; fnt_v0_w * final_h];
         let bx = (bearing_x as i32).max(0) as usize;
         let dst_x0 = if bx + actual_width as usize <= fnt_v0_w {
@@ -448,7 +457,7 @@ fn process_single_glyph_from_source_font<F: Font>(
 
         let mut new_metadata = glyph_metadata.clone();
         new_metadata.bearing_x = 0;
-        new_metadata.bearing_y = (config.fnt_v0_baseline - bearing_y as i16).clamp(0, 63) as i8;
+        new_metadata.bearing_y = y_offset as i8;
         new_metadata.advance = (advance as i16 + config.letter_spacing as i16).clamp(0, 31) as u8;
 
         return create_processed_glyph(

@@ -40,7 +40,7 @@ impl GlyphHeader {
                 let raw = u32::from_le_bytes(data[offset..offset + 4].try_into().unwrap());
                 let advance = (raw & 0x1F) as u8;
                 let compressed_size = ((raw >> 5) & 0x1FF) as u16;
-                let y_offset = ((raw >> 14) & 0x3F) as i8;
+                let y_offset = ((raw >> 14) & 0x1F) as i8;
                 Ok(GlyphHeader {
                     bearing_x: 0,
                     bearing_y: y_offset,
@@ -112,13 +112,15 @@ impl GlyphHeader {
             self.compressed_size
         );
         assert!(
-            (0..=0x3F).contains(&self.bearing_y),
-            "FNT V0 y_offset {} out of 6-bit range (0..=63)",
+            (0..=0x1F).contains(&self.bearing_y),
+            "FNT V0 y_offset {} out of 5-bit range (0..=31)",
             self.bearing_y
         );
+        let is_compressed = if self.compressed_size > 0 { 1u32 } else { 0u32 };
         let raw = self.advance as u32
             | ((self.compressed_size as u32) << 5)
             | ((self.bearing_y as u32) << 14)
+            | (is_compressed << 19)
             | (Self::FNT_V0_HEADER_CONST << 20);
         raw.to_le_bytes().to_vec()
     }
